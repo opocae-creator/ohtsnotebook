@@ -1,0 +1,96 @@
+name: 앱 빌드
+
+on:
+  push:
+    branches: [main, master]
+    paths-ignore: ['**.md', 'firestore.rules']
+  workflow_dispatch:
+
+# 새로 올리면 먼저 돌던 빌드는 멈춘다 (사용 시간 절약)
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # 검증한 버전으로 고정. 올리고 싶을 때만 바꾼다.
+  FLUTTER_VERSION: 3.50.3
+  GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+  GOOGLE_SERVICE_INFO_PLIST: ${{ secrets.GOOGLE_SERVICE_INFO_PLIST }}
+
+jobs:
+  android:
+    name: Android (APK)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - name: Android 폴더 만들기
+        run: flutter create --platforms=android --org com.oht --project-name oht .
+      - name: 권한·아이콘·서명 넣기
+        run: python3 ci/prepare_native.py android
+      - name: 코드 검사
+        run: |
+          flutter pub get
+          flutter test
+      - name: APK 빌드
+        run: >
+          flutter build apk --release
+          --build-number=${{ github.run_number }}
+          --dart-define-from-file=build_defines.json
+      - name: 결과물 정리
+        run: cp build/app/outputs/flutter-apk/app-release.apk ohtsnotebook.apk
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ohtsnotebook-android
+          path: ohtsnotebook.apk
+          if-no-files-found: error
+          retention-days: 7
+
+  ios:
+    name: iOS (unsigned IPA)
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - name: iOS 폴더 만들기
+        run: flutter create --platforms=ios --org com.oht --project-name oht .
+      - name: 권한 문구·아이콘 넣기
+        run: python3 ci/prepare_native.py ios
+      - name: 서명 없이 빌드
+        run: >
+          flutter build ios --release --no-codesign
+          --build-number=${{ github.run_number }}
+          --dart-define-from-file=build_defines.json
+      - name: 권한 문구가 들어갔는지 확인
+        run: |
+          plist=build/ios/iphoneos/Runner.app/Info.plist
+          plutil -extract NSCameraUsageDescription raw "$plist"
+          plutil -extract NSPhotoLibraryUsageDescription raw "$plist"
+      - name: IPA로 묶기
+        run: |
+          mkdir Payload
+          cp -R build/ios/iphoneos/Runner.app Payload/
+          zip -qry ohtsnotebook-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ohtsnotebook-ios-unsigned
+          path: ohtsnotebook-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 7
